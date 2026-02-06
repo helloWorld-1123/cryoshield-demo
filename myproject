@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>CryoShield Demo (Prototype)</title>
+<style>
+  body { margin:0; font-family: Arial, Helvetica, sans-serif; overflow:hidden; }
+  #ui { position: absolute; top: 8px; left: 8px; background: rgba(255,255,255,0.9); padding:10px; border-radius:6px; max-width:320px; }
+  label { display:block; font-size:13px; margin-top:6px; }
+  input[type=range] { width:100%; }
+  #stats { margin-top:8px; font-size:13px; }
+  #canvasContainer { width:100vw; height:100vh; }
+  .small { font-size:12px; color:#333; }
+  #footer { position:absolute; bottom:8px; left:8px; background:rgba(255,255,255,0.9); padding:6px;border-radius:6px; font-size:12px;}
+  button { margin-top:6px; padding:6px 8px; }
+</style>
+</head>
+<body>
+<div id="canvasContainer"></div>
+
+<div id="ui">
+  <div style="font-weight:bold; margin-bottom:6px;">CryoShield 시뮬레이션 (프로토타입)</div>
+
+  <label>Albedo (반사율): <span id="albedoVal">0.5</span></label>
+  <input id="albedo" type="range" min="0" max="1" step="0.01" value="0.5">
+
+  <label>Device Density (장치 밀도): <span id="densityVal">0.5</span></label>
+  <input id="density" type="range" min="0" max="1" step="0.01" value="0.5">
+
+  <label>Sun Elevation (태양 고도): <span id="sunVal">45°</span></label>
+  <input id="sun" type="range" min="0" max="90" step="1" value="45">
+
+  <label>Mode:
+    <select id="mode">
+      <option value="none">None (무장치)</option>
+      <option value="reflect">Reflective (반사막)</option>
+      <option value="reflect_cool">Reflective + Cooling (반사+냉각)</option>
+    </select>
+  </label>
+
+  <div id="stats">
+    <div>Surface Absorbed Energy: <b id="energyVal">--</b> W/m²</div>
+    <div>Relative Melt Index: <b id="meltVal">--</b></div>
+  </div>
+
+  <button id="resetBtn">Reset View</button>
+  <div class="small">마우스 드래그: 회전 · 휠: 줌 · 더블클릭: 초기화</div>
+</div>
+
+<div id="footer">브라우저: Chrome 권장 · 모바일: 테스트 가능</div>
+
+<!-- Three.js from CDN -->
+<script src="https://cdn.jsdelivr.net/npm/three@0.154.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.154.0/examples/js/controls/OrbitControls.min.js"></script>
+
+<script>
+  // 기본 씬/카메라/렌더러
+  const container = document.getElementById('canvasContainer');
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xcfefff);
+
+  const camera = new THREE.PerspectiveCamera(45, window.innerWidth/window.innerHeight, 0.1, 1000);
+  camera.position.set(0, 6, 10);
+
+  const renderer = new THREE.WebGLRenderer({antialias:true});
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  container.appendChild(renderer.domElement);
+
+  const controls = new THREE.OrbitControls(camera, renderer.domElement);
+  controls.target.set(0,1,0);
+  controls.update();
+
+  // 지형(빙하) 생성 — 단순화된 오목한 지형
+  const geo = new THREE.PlaneGeometry(16, 10, 64, 64);
+  geo.rotateX(-Math.PI/2);
+  // 랜덤한 높이 변형(빙하 지형 느낌)
+  for (let i=0;i<geo.attributes.position.count;i++){
+    const y = (Math.random()-0.5)*0.2 + Math.sin(i/10)*0.05;
+    geo.attributes.position.setY(i, y);
+  }
+  geo.computeVertexNormals();
+
+  // 머티리얼: 기본적으로 흰색(빙하)
+  const glacierMat = new THREE.MeshStandardMaterial({color:0xffffff, roughness:0.8, metalness:0.0, vertexColors:false});
+  const glacier = new THREE.Mesh(geo, glacierMat);
+  glacier.position.y = 0;
+  scene.add(glacier);
+
+  // 장치(격자형 반사막) 생성 함수
+  const deviceGroup = new THREE.Group();
+  function createDevices(density, albedo, mode){
+    deviceGroup.clear();
+    const cols = 8; const rows = 5;
+    const spacingX = 16 / cols;
+    const spacingZ = 10 / rows;
+    const count = Math.floor(density * cols * rows);
+    let placed = 0;
+    for(let i=0;i<cols;i++){
+      for(let j=0;j<rows;j++){
+        if (placed >= count) break;
+        if (Math.random() > density) continue;
+        const panel = new THREE.Mesh(
+          new THREE.PlaneGeometry(1.2,0.8),
+          new THREE.MeshStandardMaterial({color:0xeeeeee, metalness:0.7, roughness: 0.1})
+        );
+        panel.position.set(-8 + spacingX*(i+0.5), 0.15, -5 + spacingZ*(j+0.5));
+        panel.rotateX(-0.4);
+        // 시각적으로 반사율(알베도)에 따라 색 밝기 조절
+        const shade = Math.floor(200 + albedo*55);
+        panel.material.color.setRGB(shade/255, shade/255, shade/255);
+        deviceGroup.add(panel);
+
+        // 냉각모듈이면 작은 박스 추가
+        if (mode === 'reflect_cool') {
+          const cooler = new THREE.Mesh(new THREE.BoxGeometry(0.3,0.2,0.3), new THREE.MeshStandardMaterial({color:0x99ddff}));
+          cooler.position.set(panel.position.x, 0.08, panel.position.z + 0.3);
+          deviceGroup.add(cooler);
+        }
+        placed++;
+      }
+      if (placed >= count) break;
+    }
+    scene.add(deviceGroup);
+  }
+
+  // 빛(태양)
+  const sun = new THREE.DirectionalLight(0xffffff, 1.0);
+  sun.position.set(5, 5, 2);
+  scene.add(sun);
+  const ambient = new THREE.AmbientLight(0xffffff, 0.5);
+  scene.add(ambient);
+
+  // 초기 파라미터
+  const albedoInput = document.getElementById('albedo');
+  const densityInput = document.getElementById('density');
+  const sunInput = document.getElementById('sun');
+  const modeSelect = document.getElementById('mode');
+  const albedoVal = document.getElementById('albedoVal');
+  const densityVal = document.getElementById('densityVal');
+  const sunVal = document.getElementById('sunVal');
+  const energyVal = document.getElementById('energyVal');
+  const meltVal = document.getElementById('meltVal');
+
+  function computeEnergy(albedo, density, sunElevation, mode){
+    // 단순 열수지 모델(교육용): Incoming * (1 - effectiveAlbedo) - baseLoss
+    const incoming = 1000 * Math.max(0, Math.sin(sunElevation * Math.PI/180)); // W/m2 기본 가정, 가짜 시간
+    // 장치가 설치되면 effectiveAlbedo 증가: albedo * coverageFactor
+    const coverageFactor = 0.5 * density; // 장치 커버리지 영향 계수(간단 모델)
+    let effectiveAlbedo = 0.3 + albedo * coverageFactor; // 빙하 기본 반사 포함
+    if (mode === 'reflect_cool') {
+      effectiveAlbedo += 0.05; // 냉각 모듈 추가 효과
+    }
+    effectiveAlbedo = Math.min(0.95, effectiveAlbedo);
+    const absorbed = incoming * (1 - effectiveAlbedo);
+    // 단순한 outgoing 가정
+    const outgoing = 200; // 상수로 손실
+    const net = Math.max(0, absorbed - outgoing);
+    // 융해 인덱스(0~1로 정규화)
+    const meltIndex = Math.min(1, net / 300);
+    return {absorbed: Math.round(absorbed), net: Math.round(net), meltIndex: meltIndex.toFixed(2)};
+  }
+
+  function updateScene(){
+    const albedo = parseFloat(albedoInput.value);
+    const density = parseFloat(densityInput.value);
+    const sunElevation = parseInt(sunInput.value);
+    const mode = modeSelect.value;
+
+    albedoVal.textContent = albedo;
+    densityVal.textContent = density;
+    sunVal.textContent = sunElevation + '°';
+
+    // devices
+    if (deviceGroup.parent) scene.remove(deviceGroup);
+    createDevices(density, albedo, mode);
+
+    // sun position by elevation
+    const rad = (90 - sunElevation) * Math.PI/180;
+    sun.position.set(Math.cos(rad)*10, Math.sin(rad)*10, 5);
+
+    // glacier visual: set material brightness by albedo (rough approximation)
+    const glShade = 1 - Math.min(0.7, albedo*0.7);
+    glacier.material.color.setRGB(glShade, glShade, glShade);
+
+    const results = computeEnergy(albedo, density, sunElevation, mode);
+    energyVal.textContent = results.absorbed + ' W/m² (net:'+results.net+')';
+    meltVal.textContent = results.meltIndex;
+    // 히트맵(간단): vertex 색 변경 by meltIndex (더 녹으면 더 어두운 컬러)
+    const melt = parseFloat(results.meltIndex);
+    const color = new THREE.Color().setHSL(0.6 - melt*0.5, 0.6, 0.8 - melt*0.3);
+    glacier.material.color.lerp(color, 0.2);
+  }
+
+  albedoInput.addEventListener('input', updateScene);
+  densityInput.addEventListener('input', updateScene);
+  sunInput.addEventListener('input', updateScene);
+  modeSelect.addEventListener('change', updateScene);
+
+  document.getElementById('resetBtn').addEventListener('click', () => {
+    controls.reset();
+    albedoInput.value = 0.5;
+    densityInput.value = 0.5;
+    sunInput.value = 45;
+    modeSelect.value = 'reflect';
+    updateScene();
+  });
+
+  window.addEventListener('resize', ()=> {
+    camera.aspect = window.innerWidth/window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  // 초기 업데이트
+  updateScene();
+
+  // 애니메이션 루프
+  function animate(){
+    requestAnimationFrame(animate);
+    renderer.render(scene, camera);
+  }
+  animate();
+
+  // 더블클릭으로 view 초기화
+  window.addEventListener('dblclick', ()=> {
+    camera.position.set(0,6,10);
+    controls.update();
+  });
+
+</script>
+</body>
+</html>
